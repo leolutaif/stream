@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+<meta charset="UTF-8">
+<title>Compartilhar Tela</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; background: #0b0b0f; color: #eee;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap {
+    height: 100%; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 24px;
+    padding: 24px; text-align: center;
+  }
+  button.main {
+    background: #3b82f6; color: #fff; border: none;
+    padding: 18px 36px; border-radius: 12px; font-size: 20px;
+    cursor: pointer; font-weight: 600;
+  }
+  button.main:hover { background: #2563eb; }
+  .link-box {
+    display: flex; gap: 8px; align-items: center;
+    background: #17171f; padding: 10px 14px; border-radius: 10px;
+  }
+  .link-box input {
+    background: transparent; border: none; color: #9cd3ff;
+    font-size: 15px; width: min(60vw, 400px);
+  }
+  .link-box button {
+    background: #22c55e; border: none; color: #012;
+    padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600;
+  }
+  video#preview {
+    width: min(90vw, 480px); border-radius: 10px; border: 1px solid #222;
+  }
+  .status { color: #9aa0a6; font-size: 14px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="startScreen">
+    <button class="main" id="startBtn">Compartilhar minha tela</button>
+  </div>
+  <div id="liveScreen" class="hidden">
+    <video id="preview" autoplay muted playsinline></video>
+    <div class="link-box">
+      <input id="linkInput" readonly>
+      <button id="copyBtn">Copiar</button>
+    </div>
+    <div class="status" id="status">Aguardando pessoas entrarem…</div>
+  </div>
+</div>
+
+<script>
+const startBtn = document.getElementById('startBtn');
+const startScreen = document.getElementById('startScreen');
+const liveScreen = document.getElementById('liveScreen');
+const preview = document.getElementById('preview');
+const linkInput = document.getElementById('linkInput');
+const copyBtn = document.getElementById('copyBtn');
+const statusEl = document.getElementById('status');
+
+let ws, localStream, room;
+const peers = {}; // viewerId -> RTCPeerConnection
+let viewerCount = 0;
+
+const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+startBtn.addEventListener('click', async () => {
+  try {
+    localStream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 60, max: 60 }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: true
+    });
+  } catch (err) {
+    alert('Não foi possível capturar a tela: ' + err.message);
+    return;
+  }
+
+  preview.srcObject = localStream;
+  startScreen.classList.add('hidden');
+  liveScreen.classList.remove('hidden');
+
+  localStream.getVideoTracks()[0].addEventListener('ended', () => location.reload());
+
+  connect();
+});
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}`);
+
+  ws.onopen = () => ws.send(JSON.stringify({ type: 'create-room' }));
+
+  ws.onmessage = async (ev) => {
+    const msg = JSON.parse(ev.data);
+
+    if (msg.type === 'room-created') {
+      room = msg.room;
+      linkInput.value = `${location.origin}/r/${room}`;
+      return;
+    }
+
+    if (msg.type === 'viewer-joined') {
+      await addViewer(msg.viewerId);
+      return;
+    }
+
+    if (msg.type === 'answer') {
+      const pc = peers[msg.viewerId];
+      if (pc) await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+      return;
+    }
+
+    if (msg.type === 'ice' && msg.from === 'viewer') {
+      const pc = peers[msg.viewerId];
+      if (pc && msg.candidate) await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+      return;
+    }
+
+    if (msg.type === 'viewer-left') {
+      if (peers[msg.viewerId]) { peers[msg.viewerId].close(); delete peers[msg.viewerId]; }
+      viewerCount = Math.max(0, viewerCount - 1);
+      updateStatus();
+      return;
+    }
+  };
+}
+
+async function addViewer(viewerId) {
+  const pc = new RTCPeerConnection(RTC_CONFIG);
+  peers[viewerId] = pc;
+
+  localStream.getTracks().forEach(track => {
+    const sender = pc.addTrack(track, localStream);
+    if (track.kind === 'video') {
+      const params = sender.getParameters();
+      if (!params.encodings) params.encodings = [{}];
+      params.encodings[0].maxBitrate = 10_000_000; // ~10 Mbps: evita pixelar em 1080p60
+      params.degradationPreference = 'maintain-resolution';
+      sender.setParameters(params).catch(() => {});
+    }
+  });
+
+  pc.onicecandidate = (e) => {
+    if (e.candidate) ws.send(JSON.stringify({ type: 'ice', viewerId, candidate: e.candidate }));
+  };
+
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') {
+      viewerCount++;
+      updateStatus();
+    }
+    if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) {
+      delete peers[viewerId];
+    }
+  };
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  ws.send(JSON.stringify({ type: 'offer', viewerId, sdp: offer }));
+}
+
+function updateStatus() {
+  statusEl.textContent = viewerCount === 0
+    ? 'Aguardando pessoas entrarem…'
+    : `${viewerCount} pessoa${viewerCount > 1 ? 's' : ''} assistindo`;
+}
+
+copyBtn.addEventListener('click', () => {
+  linkInput.select();
+  navigator.clipboard.writeText(linkInput.value);
+  copyBtn.textContent = 'Copiado!';
+  setTimeout(() => (copyBtn.textContent = 'Copiar'), 1500);
+});
+</script>
+</body>
+</html>

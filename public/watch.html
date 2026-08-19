@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+<meta charset="UTF-8">
+<title>Assistindo transmissão</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  video { width: 100vw; height: 100vh; object-fit: contain; background: #000; }
+  .msg {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #eee; font-family: system-ui, sans-serif; font-size: 18px; text-align: center; padding: 24px;
+  }
+  .tap-overlay {
+    position: fixed; inset: 0; display: flex; flex-direction: column; gap: 14px;
+    align-items: center; justify-content: center; background: rgba(0,0,0,.55);
+    color: #fff; font-family: system-ui, sans-serif; cursor: pointer; text-align: center; padding: 24px;
+  }
+  .tap-overlay button {
+    background: #3b82f6; color: #fff; border: none; padding: 14px 28px;
+    border-radius: 10px; font-size: 17px; cursor: pointer; font-weight: 600;
+  }
+  .controls {
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 14px;
+    background: rgba(20,20,20,.7); backdrop-filter: blur(6px);
+    padding: 10px 16px; border-radius: 14px; opacity: 0; transition: opacity .2s;
+  }
+  .controls.show { opacity: 1; }
+  .controls button { background: none; border: none; color: #fff; font-size: 20px; cursor: pointer; }
+  .controls input[type=range] { width: 110px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline muted></video>
+<div class="tap-overlay hidden" id="tapOverlay">
+  <div>Transmissão pronta.</div>
+  <button id="tapBtn">Assistir</button>
+</div>
+<div class="msg hidden" id="msg"></div>
+<div class="controls" id="controls">
+  <button id="muteBtn">🔇</button>
+  <input id="volume" type="range" min="0" max="1" step="0.01" value="1">
+  <button id="fsBtn">⛶</button>
+</div>
+
+<script>
+const video = document.getElementById('video');
+const msgEl = document.getElementById('msg');
+const tapOverlay = document.getElementById('tapOverlay');
+const tapBtn = document.getElementById('tapBtn');
+const controls = document.getElementById('controls');
+const muteBtn = document.getElementById('muteBtn');
+const volume = document.getElementById('volume');
+const fsBtn = document.getElementById('fsBtn');
+
+// O vídeo começa mudo (navegador libera autoplay assim). Se o autoplay
+// falhar mesmo mudo (política ainda mais restritiva), mostramos um botão
+// pra o usuário dar o play manualmente.
+function tryPlay() {
+  video.play().then(() => {
+    tapOverlay.classList.add('hidden');
+  }).catch(() => {
+    tapOverlay.classList.remove('hidden');
+  });
+}
+
+tapBtn.addEventListener('click', () => {
+  video.muted = false;
+  muteBtn.textContent = '🔊';
+  video.play();
+  tapOverlay.classList.add('hidden');
+});
+
+const room = location.pathname.split('/').pop();
+const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+let pc, ws;
+
+function showMsg(text) {
+  msgEl.textContent = text;
+  msgEl.classList.remove('hidden');
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}`);
+
+  ws.onopen = () => ws.send(JSON.stringify({ type: 'join', room }));
+
+  ws.onmessage = async (ev) => {
+    const msg = JSON.parse(ev.data);
+
+    if (msg.type === 'error') { showMsg(msg.message); return; }
+    if (msg.type === 'host-left') { showMsg('A transmissão foi encerrada.'); if (pc) pc.close(); return; }
+
+    if (msg.type === 'offer') {
+      pc = new RTCPeerConnection(RTC_CONFIG);
+
+      pc.ontrack = (e) => {
+        if (video.srcObject !== e.streams[0]) {
+          video.srcObject = e.streams[0];
+          tryPlay();
+        }
+      };
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) ws.send(JSON.stringify({ type: 'ice', candidate: e.candidate }));
+      };
+
+      await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      ws.send(JSON.stringify({ type: 'answer', sdp: answer }));
+      return;
+    }
+
+    if (msg.type === 'ice' && msg.from === 'host') {
+      if (pc && msg.candidate) await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+      return;
+    }
+  };
+
+  ws.onclose = () => showMsg('Conexão perdida. Recarregue a página.');
+}
+
+connect();
+
+volume.addEventListener('input', () => {
+  video.volume = volume.value;
+  video.muted = false;
+  muteBtn.textContent = '🔊';
+});
+muteBtn.addEventListener('click', () => {
+  video.muted = !video.muted;
+  muteBtn.textContent = video.muted ? '🔇' : '🔊';
+});
+fsBtn.addEventListener('click', () => {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+  else document.exitFullscreen();
+});
+
+let hideTimer;
+function revealControls() {
+  controls.classList.add('show');
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => controls.classList.remove('show'), 2500);
+}
+document.addEventListener('mousemove', revealControls);
+document.addEventListener('touchstart', revealControls);
+revealControls();
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "tela-share",
+  "version": "1.0.0",
+  "description": "Compartilhamento de tela ao vivo entre amigos, sem login, via WebRTC",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "ws": "^8.17.0"
+  }
+}
